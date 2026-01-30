@@ -116,6 +116,7 @@ class ToolNode(Node[ToolNodeData]):
                 "parent_node_execution_id": self.execution_id,
                 "parent_workflow_run_id": str(workflow_run_id_var.text) if workflow_run_id_var else "",
                 "parent_app_id": self.app_id,
+                "parent_conversation_id": conversation_id.text if conversation_id else None,
             }
 
         try:
