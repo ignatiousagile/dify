@@ -108,7 +108,9 @@ class ToolNode(Node[ToolNodeData]):
         from core.tools.workflow_as_tool.tool import WorkflowTool
 
         if isinstance(tool_runtime, WorkflowTool):
-            workflow_run_id_var = self.graph_runtime_state.variable_pool.get(["sys", SystemVariableKey.WORKFLOW_RUN_ID])
+            workflow_run_id_var = self.graph_runtime_state.variable_pool.get(
+                ["sys", SystemVariableKey.WORKFLOW_EXECUTION_ID]
+            )
             tool_runtime.parent_trace_context = {
                 "trace_id": str(workflow_run_id_var.text) if workflow_run_id_var else "",
                 "parent_node_execution_id": self.execution_id,

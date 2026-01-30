@@ -103,3 +103,64 @@ class TestEnterpriseExporter:
         exporter = EnterpriseExporter(_FakeConfig())
         exporter.increment_counter("tokens", 100, {"tenant_id": "t1"})
         mock_counter.add.assert_called_with(100, {"tenant_id": "t1"})
+
+    @patch("enterprise.telemetry.exporter.BatchSpanProcessor")
+    @patch("enterprise.telemetry.exporter.OTLPSpanExporter")
+    @patch("enterprise.telemetry.exporter.metrics")
+    @patch("enterprise.telemetry.exporter.TracerProvider")
+    def test_export_span_with_correlation_id_creates_parent_context(
+        self, mock_tracer_provider, mock_metrics, mock_otlp_exporter, mock_processor
+    ):
+        mock_metrics.get_meter.return_value = MagicMock()
+        mock_tracer = MagicMock()
+        mock_tracer_provider.return_value.get_tracer.return_value = mock_tracer
+
+        exporter = EnterpriseExporter(_FakeConfig())
+
+        correlation_id = "550e8400-e29b-41d4-a716-446655440000"
+        exporter.export_span("test.span", {"attr": "value"}, correlation_id=correlation_id)
+
+        mock_tracer.start_as_current_span.assert_called_once()
+        call_kwargs = mock_tracer.start_as_current_span.call_args[1]
+
+        assert "context" in call_kwargs
+        assert call_kwargs["context"] is not None
+
+    @patch("enterprise.telemetry.exporter.BatchSpanProcessor")
+    @patch("enterprise.telemetry.exporter.OTLPSpanExporter")
+    @patch("enterprise.telemetry.exporter.metrics")
+    @patch("enterprise.telemetry.exporter.TracerProvider")
+    def test_export_span_without_correlation_id_has_no_parent(
+        self, mock_tracer_provider, mock_metrics, mock_otlp_exporter, mock_processor
+    ):
+        mock_metrics.get_meter.return_value = MagicMock()
+        mock_tracer = MagicMock()
+        mock_tracer_provider.return_value.get_tracer.return_value = mock_tracer
+
+        exporter = EnterpriseExporter(_FakeConfig())
+
+        exporter.export_span("test.span", {"attr": "value"})
+
+        mock_tracer.start_as_current_span.assert_called_once()
+        call_kwargs = mock_tracer.start_as_current_span.call_args[1]
+
+        assert "context" not in call_kwargs or call_kwargs.get("context") is None
+
+    @patch("enterprise.telemetry.exporter.BatchSpanProcessor")
+    @patch("enterprise.telemetry.exporter.OTLPSpanExporter")
+    @patch("enterprise.telemetry.exporter.metrics")
+    def test_correlation_id_uuid_conversion_no_error(self, mock_metrics, mock_otlp_exporter, mock_processor):
+        mock_metrics.get_meter.return_value = MagicMock()
+        exporter = EnterpriseExporter(_FakeConfig())
+
+        exporter.export_span("test.span", {}, correlation_id="550e8400-e29b-41d4-a716-446655440000")
+
+    @patch("enterprise.telemetry.exporter.BatchSpanProcessor")
+    @patch("enterprise.telemetry.exporter.OTLPSpanExporter")
+    @patch("enterprise.telemetry.exporter.metrics")
+    def test_correlation_id_invalid_falls_back(self, mock_metrics, mock_otlp_exporter, mock_processor):
+        mock_metrics.get_meter.return_value = MagicMock()
+        exporter = EnterpriseExporter(_FakeConfig())
+
+        for invalid_id in ["not-a-uuid", "", "12345", None]:
+            exporter.export_span("test.span", {}, correlation_id=invalid_id)

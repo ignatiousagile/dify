@@ -416,6 +416,10 @@ class WorkflowPersistenceLayer(GraphEngineLayer):
         execution = self._get_workflow_execution()
         meta = domain_execution.metadata or {}
 
+        parent_trace_context = None
+        if isinstance(self._application_generate_entity, (WorkflowAppGenerateEntity, AdvancedChatAppGenerateEntity)):
+            parent_trace_context = self._application_generate_entity.extras.get("parent_trace_context")
+
         node_data: dict[str, Any] = {
             "workflow_id": domain_execution.workflow_id,
             "workflow_execution_id": execution.id_,
@@ -430,6 +434,8 @@ class WorkflowPersistenceLayer(GraphEngineLayer):
             "elapsed_time": domain_execution.elapsed_time,
             "index": domain_execution.index,
             "predecessor_node_id": domain_execution.predecessor_node_id,
+            "created_at": domain_execution.created_at,
+            "finished_at": domain_execution.finished_at,
             "total_tokens": meta.get(WorkflowNodeExecutionMetadataKey.TOTAL_TOKENS, 0),
             "total_price": meta.get(WorkflowNodeExecutionMetadataKey.TOTAL_PRICE, 0.0),
             "currency": meta.get(WorkflowNodeExecutionMetadataKey.CURRENCY),
@@ -445,6 +451,8 @@ class WorkflowPersistenceLayer(GraphEngineLayer):
             "node_outputs": dict(domain_execution.outputs) if domain_execution.outputs else None,
             "process_data": dict(domain_execution.process_data) if domain_execution.process_data else None,
         }
+        if parent_trace_context:
+            node_data["parent_trace_context"] = parent_trace_context
 
         trace_task = TraceTask(
             TraceTaskName.NODE_EXECUTION_TRACE,

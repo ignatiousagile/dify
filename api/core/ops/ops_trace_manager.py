@@ -917,14 +917,20 @@ class TraceTask:
         if not node_data:
             return {}
 
-        metadata = {
+        metadata: dict[str, Any] = {
             "tenant_id": node_data.get("tenant_id"),
             "app_id": node_data.get("app_id"),
         }
 
+        parent_trace_context = node_data.get("parent_trace_context")
+        if parent_trace_context:
+            metadata["parent_trace_context"] = parent_trace_context
+
         return WorkflowNodeTraceInfo(
             trace_id=self.trace_id,
             message_id=None,
+            start_time=node_data.get("created_at"),
+            end_time=node_data.get("finished_at"),
             metadata=metadata,
             workflow_id=node_data.get("workflow_id", ""),
             workflow_run_id=node_data.get("workflow_execution_id", ""),

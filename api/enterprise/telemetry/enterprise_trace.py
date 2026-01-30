@@ -98,6 +98,9 @@ class EnterpriseDataTrace:
             }
         )
 
+        trace_correlation_override: str | None = None
+        parent_span_id_source: str | None = None
+
         parent_ctx = info.metadata.get("parent_trace_context")
         if parent_ctx and isinstance(parent_ctx, dict):
             attrs["dify.parent.trace_id"] = parent_ctx.get("trace_id")
@@ -105,12 +108,24 @@ class EnterpriseDataTrace:
             attrs["dify.parent.workflow.run_id"] = parent_ctx.get("parent_workflow_run_id")
             attrs["dify.parent.app.id"] = parent_ctx.get("parent_app_id")
 
+            trace_correlation_override = parent_ctx.get("parent_workflow_run_id")
+            parent_span_id_source = parent_ctx.get("parent_node_execution_id")
+
         if self._exporter.include_content:
             attrs["dify.workflow.inputs"] = self._maybe_json(info.workflow_run_inputs)
             attrs["dify.workflow.outputs"] = self._maybe_json(info.workflow_run_outputs)
             attrs["dify.workflow.query"] = info.query
 
-        self._exporter.export_span(EnterpriseTelemetrySpan.WORKFLOW_RUN, attrs, dify_trace_id=info.trace_id)
+        self._exporter.export_span(
+            EnterpriseTelemetrySpan.WORKFLOW_RUN,
+            attrs,
+            correlation_id=info.workflow_run_id,
+            span_id_source=info.workflow_run_id,
+            start_time=info.start_time,
+            end_time=info.end_time,
+            trace_correlation_override=trace_correlation_override,
+            parent_span_id_source=parent_span_id_source,
+        )
 
         labels = {
             "tenant_id": info.tenant_id,
@@ -157,7 +172,7 @@ class EnterpriseDataTrace:
             attrs["dify.message.inputs"] = self._maybe_json(info.inputs)
             attrs["dify.message.outputs"] = self._maybe_json(info.outputs)
 
-        self._exporter.export_span(EnterpriseTelemetrySpan.MESSAGE_RUN, attrs, dify_trace_id=info.trace_id)
+        self._exporter.export_span(EnterpriseTelemetrySpan.MESSAGE_RUN, attrs, correlation_id=info.message_id)
 
         labels = {
             "tenant_id": info.metadata.get("tenant_id", ""),
@@ -219,7 +234,20 @@ class EnterpriseDataTrace:
             attrs["dify.node.outputs"] = self._maybe_json(info.node_outputs)
             attrs["dify.node.process_data"] = self._maybe_json(info.process_data)
 
-        self._exporter.export_span(EnterpriseTelemetrySpan.NODE_EXECUTION, attrs, dify_trace_id=info.trace_id)
+        trace_correlation_override: str | None = None
+        parent_ctx = info.metadata.get("parent_trace_context")
+        if parent_ctx and isinstance(parent_ctx, dict):
+            trace_correlation_override = parent_ctx.get("parent_workflow_run_id")
+
+        self._exporter.export_span(
+            EnterpriseTelemetrySpan.NODE_EXECUTION,
+            attrs,
+            correlation_id=info.workflow_run_id,
+            span_id_source=info.node_execution_id,
+            start_time=info.start_time,
+            end_time=info.end_time,
+            trace_correlation_override=trace_correlation_override,
+        )
 
         labels = {
             "tenant_id": info.tenant_id,
@@ -254,7 +282,7 @@ class EnterpriseDataTrace:
             attrs["dify.tool.parameters"] = self._maybe_json(info.tool_parameters)
             attrs["dify.tool.config"] = self._maybe_json(info.tool_config)
 
-        self._exporter.export_span(EnterpriseTelemetrySpan.TOOL_EXECUTION, attrs, dify_trace_id=info.trace_id)
+        self._exporter.export_span(EnterpriseTelemetrySpan.TOOL_EXECUTION, attrs, correlation_id=info.message_id)
 
         labels = {
             "tenant_id": info.metadata.get("tenant_id", ""),
@@ -280,7 +308,7 @@ class EnterpriseDataTrace:
         if self._exporter.include_content:
             attrs["dify.moderation.query"] = info.query
 
-        self._exporter.export_span(EnterpriseTelemetrySpan.MODERATION_CHECK, attrs, dify_trace_id=info.trace_id)
+        self._exporter.export_span(EnterpriseTelemetrySpan.MODERATION_CHECK, attrs, correlation_id=info.message_id)
 
         labels = {"tenant_id": info.metadata.get("tenant_id", ""), "app_id": info.metadata.get("app_id", "")}
         self._exporter.increment_counter(EnterpriseTelemetryCounter.REQUESTS, 1, {**labels, "type": "moderation"})
@@ -302,7 +330,7 @@ class EnterpriseDataTrace:
             attrs["dify.suggested_question.questions"] = self._maybe_json(info.suggested_question)
 
         self._exporter.export_span(
-            EnterpriseTelemetrySpan.SUGGESTED_QUESTION_GENERATION, attrs, dify_trace_id=info.trace_id
+            EnterpriseTelemetrySpan.SUGGESTED_QUESTION_GENERATION, attrs, correlation_id=info.message_id
         )
 
         labels = {"tenant_id": info.metadata.get("tenant_id", ""), "app_id": info.metadata.get("app_id", "")}
@@ -317,7 +345,7 @@ class EnterpriseDataTrace:
         if self._exporter.include_content:
             attrs["dify.dataset.documents"] = self._maybe_json(info.documents)
 
-        self._exporter.export_span(EnterpriseTelemetrySpan.DATASET_RETRIEVAL, attrs, dify_trace_id=info.trace_id)
+        self._exporter.export_span(EnterpriseTelemetrySpan.DATASET_RETRIEVAL, attrs, correlation_id=info.message_id)
 
         labels = {"tenant_id": info.metadata.get("tenant_id", ""), "app_id": info.metadata.get("app_id", "")}
         self._exporter.increment_counter(
@@ -332,7 +360,9 @@ class EnterpriseDataTrace:
             attrs["dify.generate_name.inputs"] = self._maybe_json(info.inputs)
             attrs["dify.generate_name.outputs"] = self._maybe_json(info.outputs)
 
-        self._exporter.export_span(EnterpriseTelemetrySpan.GENERATE_NAME_EXECUTION, attrs, dify_trace_id=info.trace_id)
+        self._exporter.export_span(
+            EnterpriseTelemetrySpan.GENERATE_NAME_EXECUTION, attrs, correlation_id=info.conversation_id
+        )
 
         labels = {"tenant_id": info.tenant_id, "app_id": info.metadata.get("app_id", "")}
         self._exporter.increment_counter(EnterpriseTelemetryCounter.REQUESTS, 1, {**labels, "type": "generate_name"})

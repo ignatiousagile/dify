@@ -8,19 +8,28 @@ Accessed via ``ext_enterprise_telemetry.get_enterprise_exporter()`` from any thr
 """
 
 import logging
-import random
+import socket
+import uuid
+from datetime import datetime
+from typing import cast
 
-from opentelemetry import metrics
+from opentelemetry import metrics, trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.sdk.trace.sampling import ParentBasedTraceIdRatio
 from opentelemetry.semconv.resource import ResourceAttributes
-from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, set_span_in_context
+from opentelemetry.trace import SpanContext, TraceFlags
 
 from configs import dify_config
 from enterprise.telemetry.entities import EnterpriseTelemetryCounter, EnterpriseTelemetryHistogram
+from enterprise.telemetry.id_generator import (
+    CorrelationIdGenerator,
+    compute_deterministic_span_id,
+    set_correlation_id,
+    set_span_id_source,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,10 +51,16 @@ def _parse_otlp_headers(raw: str) -> dict[str, str]:
     return headers
 
 
+def _datetime_to_ns(dt: datetime) -> int:
+    """Convert a datetime to nanoseconds since epoch (OTEL convention)."""
+    return int(dt.timestamp() * 1_000_000_000)
+
+
 class EnterpriseExporter:
     """Shared OTEL exporter for all enterprise telemetry.
 
-    ``export_span`` creates standalone point-in-time spans (not distributed traces).
+    ``export_span`` creates spans with optional real timestamps, deterministic
+    span/trace IDs, and cross-workflow parent linking.
     ``increment_counter`` / ``record_histogram`` emit OTEL metrics at 100% accuracy.
     """
 
@@ -59,15 +74,17 @@ class EnterpriseExporter:
         resource = Resource(
             attributes={
                 ResourceAttributes.SERVICE_NAME: service_name,
+                ResourceAttributes.HOST_NAME: socket.gethostname(),
             }
         )
         sampler = ParentBasedTraceIdRatio(sampling_rate)
-        self._tracer_provider = TracerProvider(resource=resource, sampler=sampler)
+        id_generator = CorrelationIdGenerator()
+        self._tracer_provider = TracerProvider(resource=resource, sampler=sampler, id_generator=id_generator)
 
         headers = _parse_otlp_headers(headers_raw)
         trace_endpoint = f"{endpoint}/v1/traces" if endpoint else ""
         self._tracer_provider.add_span_processor(
-            BatchSpanProcessor(OTLPSpanExporter(endpoint=trace_endpoint, headers=headers))
+            BatchSpanProcessor(OTLPSpanExporter(endpoint=trace_endpoint or None, headers=headers))
         )
         self._tracer = self._tracer_provider.get_tracer("dify.enterprise")
 
@@ -88,38 +105,83 @@ class EnterpriseExporter:
             EnterpriseTelemetryHistogram.TOOL_DURATION: meter.create_histogram("dify.tool.duration", unit="s"),
         }
 
-    def export_span(self, name: str, attributes: dict, dify_trace_id: str | None = None) -> None:
-        """Export a span to OTLP endpoint.
+    def export_span(
+        self,
+        name: str,
+        attributes: dict,
+        correlation_id: str | None = None,
+        span_id_source: str | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        trace_correlation_override: str | None = None,
+        parent_span_id_source: str | None = None,
+    ) -> None:
+        """Export an OTEL span with optional deterministic IDs and real timestamps.
 
-        If dify_trace_id is provided, it will be used as the OpenTelemetry trace ID,
-        ensuring all spans with the same dify_trace_id appear under one trace in Jaeger.
+        Args:
+            name: Span operation name.
+            attributes: Span attributes dict.
+            correlation_id: Source for trace_id derivation (groups spans in one trace).
+            span_id_source: Source for deterministic span_id (e.g. workflow_run_id or node_execution_id).
+            start_time: Real span start time. When None, uses current time.
+            end_time: Real span end time. When None, span ends immediately.
+            trace_correlation_override: Override trace_id source (for cross-workflow linking).
+                When set, trace_id is derived from this instead of ``correlation_id``.
+            parent_span_id_source: Override parent span_id source (for cross-workflow linking).
+                When set, parent span_id is derived from this value. When None and
+                ``correlation_id`` is set, parent is the workflow root span.
         """
-        ctx = None
+        effective_trace_correlation = trace_correlation_override or correlation_id
+        set_correlation_id(effective_trace_correlation)
+        set_span_id_source(span_id_source)
 
-        if dify_trace_id:
-            # Convert dify trace_id to OpenTelemetry trace_id
-            try:
-                # Handle both UUID format (with dashes) and hex format
-                trace_id_hex = dify_trace_id.replace("-", "")
-                trace_id_int = int(trace_id_hex[:32], 16)  # Take first 32 hex chars
-
-                # Create a span context with this trace ID
-                span_context = SpanContext(
-                    trace_id=trace_id_int,
-                    span_id=random.getrandbits(64),  # Generate random span ID
-                    is_remote=False,
-                    trace_flags=TraceFlags(0x01),
+        try:
+            parent_context = None
+            # A span is the "root" of its correlation group when span_id_source == correlation_id
+            # (i.e. a workflow root span).  All other spans are children.
+            if parent_span_id_source:
+                # Cross-workflow linking: parent is an explicit span (e.g. tool node in outer workflow)
+                parent_span_id = compute_deterministic_span_id(parent_span_id_source)
+                parent_trace_id = (
+                    cast(int, uuid.UUID(effective_trace_correlation).int) if effective_trace_correlation else 0
                 )
-                # Set this as parent context
-                dummy_span = NonRecordingSpan(span_context)
-                ctx = set_span_in_context(dummy_span)
-            except (ValueError, AttributeError):
-                pass  # Fall back to auto-generated trace ID
+                if parent_trace_id:
+                    parent_span_context = SpanContext(
+                        trace_id=parent_trace_id,
+                        span_id=parent_span_id,
+                        is_remote=True,
+                        trace_flags=TraceFlags(TraceFlags.SAMPLED),
+                    )
+                    parent_context = trace.set_span_in_context(trace.NonRecordingSpan(parent_span_context))
+            elif correlation_id and correlation_id != span_id_source:
+                # Child span: parent is the correlation-group root (workflow root span)
+                parent_span_id = compute_deterministic_span_id(correlation_id)
+                parent_trace_id = cast(int, uuid.UUID(effective_trace_correlation or correlation_id).int)
+                parent_span_context = SpanContext(
+                    trace_id=parent_trace_id,
+                    span_id=parent_span_id,
+                    is_remote=True,
+                    trace_flags=TraceFlags(TraceFlags.SAMPLED),
+                )
+                parent_context = trace.set_span_in_context(trace.NonRecordingSpan(parent_span_context))
 
-        with self._tracer.start_as_current_span(name, context=ctx) as span:
-            for key, value in attributes.items():
-                if value is not None:
-                    span.set_attribute(key, value)
+            span_kwargs: dict = {"context": parent_context}
+            if start_time is not None:
+                span_kwargs["start_time"] = _datetime_to_ns(start_time)
+            if end_time is not None:
+                span_kwargs["end_on_exit"] = False
+
+            with self._tracer.start_as_current_span(name, **span_kwargs) as span:
+                for key, value in attributes.items():
+                    if value is not None:
+                        span.set_attribute(key, value)
+                if end_time is not None:
+                    span.end(end_time=_datetime_to_ns(end_time))
+        except Exception:
+            logger.exception("Failed to export span %s", name)
+        finally:
+            set_correlation_id(None)
+            set_span_id_source(None)
 
     def increment_counter(self, name: EnterpriseTelemetryCounter, value: int, labels: dict) -> None:
         counter = self._counters.get(name)
