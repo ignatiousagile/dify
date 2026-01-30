@@ -8,6 +8,7 @@ Accessed via ``ext_enterprise_telemetry.get_enterprise_exporter()`` from any thr
 """
 
 import logging
+import random
 
 from opentelemetry import metrics
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -16,6 +17,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.sdk.trace.sampling import ParentBasedTraceIdRatio
 from opentelemetry.semconv.resource import ResourceAttributes
+from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, set_span_in_context
 
 from configs import dify_config
 from enterprise.telemetry.entities import EnterpriseTelemetryCounter, EnterpriseTelemetryHistogram
@@ -86,8 +88,35 @@ class EnterpriseExporter:
             EnterpriseTelemetryHistogram.TOOL_DURATION: meter.create_histogram("dify.tool.duration", unit="s"),
         }
 
-    def export_span(self, name: str, attributes: dict) -> None:
-        with self._tracer.start_as_current_span(name) as span:
+    def export_span(self, name: str, attributes: dict, dify_trace_id: str | None = None) -> None:
+        """Export a span to OTLP endpoint.
+
+        If dify_trace_id is provided, it will be used as the OpenTelemetry trace ID,
+        ensuring all spans with the same dify_trace_id appear under one trace in Jaeger.
+        """
+        ctx = None
+
+        if dify_trace_id:
+            # Convert dify trace_id to OpenTelemetry trace_id
+            try:
+                # Handle both UUID format (with dashes) and hex format
+                trace_id_hex = dify_trace_id.replace("-", "")
+                trace_id_int = int(trace_id_hex[:32], 16)  # Take first 32 hex chars
+
+                # Create a span context with this trace ID
+                span_context = SpanContext(
+                    trace_id=trace_id_int,
+                    span_id=random.getrandbits(64),  # Generate random span ID
+                    is_remote=False,
+                    trace_flags=TraceFlags(0x01),
+                )
+                # Set this as parent context
+                dummy_span = NonRecordingSpan(span_context)
+                ctx = set_span_in_context(dummy_span)
+            except (ValueError, AttributeError):
+                pass  # Fall back to auto-generated trace ID
+
+        with self._tracer.start_as_current_span(name, context=ctx) as span:
             for key, value in attributes.items():
                 if value is not None:
                     span.set_attribute(key, value)
