@@ -39,7 +39,7 @@ def init_app(app: DifyApp) -> None:
     atexit.register(_exporter.shutdown)
 
     # Import to trigger @signal.connect decorator registration
-    import enterprise.telemetry.event_handlers  # noqa: F401
+    import enterprise.telemetry.event_handlers  # noqa: F401  # type: ignore[reportUnusedImport]
 
     logger.info("Enterprise telemetry initialized")
 
