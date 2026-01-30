@@ -14,6 +14,14 @@ from events.feedback_event import feedback_was_created
 
 logger = logging.getLogger(__name__)
 
+# Export handlers to mark them as intentionally public (accessed via Blinker decorators)
+__all__ = [
+    "_handle_app_created",
+    "_handle_app_deleted",
+    "_handle_app_updated",
+    "_handle_feedback_created",
+]
+
 
 @app_was_created.connect
 def _handle_app_created(sender: object, **kwargs: object) -> None:
